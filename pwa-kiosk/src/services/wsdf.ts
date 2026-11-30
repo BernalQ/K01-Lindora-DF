@@ -1,6 +1,7 @@
 import { codigoArticuloParaCodisa } from '../data/catalog'
 import { registrarLogCodisa } from './codisaLogs'
 import { enviarVentaAws } from './awsVentas'
+import { guardarNoTransaMovCodisa } from './offlineQueue'
 import type { Cliente } from '../types/factura'
 import type { Venta } from '../types/order'
 import type {
@@ -64,6 +65,8 @@ export const WSDF_CONFIG = {
   idClienteAnonimo: '0',
   endpointCliente: 'http://localhost:4000/codisa/cliente',
   endpointOrden: 'http://localhost:4000/codisa/orden',
+  /** Anulación de un pedido ya registrado (`df_api.php?action=anular`, vía print-bridge). Ver `anularOrdenEnCodisa`. */
+  endpointAnular: 'http://localhost:4000/codisa/anular',
 }
 
 /** Longitud exacta de una cédula física costarricense (9 dígitos, sin guiones). */
@@ -465,6 +468,8 @@ export interface EnvioCodisaPendiente {
 export interface EnvioCodisaExitoso {
   ventaId: string
   enviadoEn: string
+  /** `No_Transa_Mov` devuelto por Codisa; es el número que se envía para anular el pedido (ver `anularOrdenEnCodisa`). Ausente en envíos anteriores a este campo. */
+  noTransaMov?: string
 }
 
 const CLAVE_CODISA_PENDIENTES = 'codisa_ordenes_pendientes_v1'
@@ -519,7 +524,7 @@ function registrarResultadoCodisaOrdenes(payload: WsDfPayload, resultado: Result
 
   if (resultado.categoria === 'enviado') {
     const enviados = leerCodisaEnviados()
-    enviados[ventaId] = { ventaId, enviadoEn: new Date().toISOString() }
+    enviados[ventaId] = { ventaId, enviadoEn: new Date().toISOString(), noTransaMov: resultado.noTransaMov }
     guardarJsonWsDf(CLAVE_CODISA_ENVIADOS, enviados)
 
     const pendientes = leerCodisaPendientes()
@@ -720,10 +725,19 @@ async function intentarEnviarPedidoWsDf(payload: WsDfPayload): Promise<Resultado
 
     if (exito) {
       agregarIdPedidoEnviado(payload.pedido.id)
+      // `No_Transa_Mov`: identificador de la transacción en Codisa; es lo que
+      // pide `?action=anular` si luego se anula la orden. Codisa lo devuelve
+      // con esa capitalización (se acepta cualquier otra, ver el helper).
+      const noTransaMovCrudo = body ? buscarValorSinMayusculas(body, 'no_transa_mov') : undefined
+      const noTransaMov =
+        noTransaMovCrudo !== undefined && noTransaMovCrudo !== null && String(noTransaMovCrudo).trim() !== ''
+          ? String(noTransaMovCrudo).trim()
+          : undefined
       return {
         categoria: 'enviado',
         mensaje: mensajeCodisa ?? 'Pedido enviado correctamente.',
         permiteReintentar: false,
+        noTransaMov,
       }
     }
 
@@ -749,7 +763,212 @@ async function intentarEnviarPedidoWsDf(payload: WsDfPayload): Promise<Resultado
 export async function enviarPedidoWsDf(payload: WsDfPayload): Promise<ResultadoOrdenCodisa> {
   const resultado = await intentarEnviarPedidoWsDf(payload)
   registrarResultadoCodisaOrdenes(payload, resultado)
+  if (resultado.categoria === 'enviado' && resultado.noTransaMov) {
+    // Se guarda también en la orden (IndexedDB) para poder anularla luego en
+    // Codisa. Si falla, el número sigue en `CLAVE_CODISA_ENVIADOS` (arriba).
+    guardarNoTransaMovCodisa(payload.pedido.id, resultado.noTransaMov).catch((err) =>
+      console.warn('[wsdf] No se pudo guardar No_Transa_Mov en la orden:', err),
+    )
+  }
   return resultado
+}
+
+/* ------------------------------------------------------------------ */
+/* Anulación de pedidos en Codisa (`df_api.php?action=anular`).        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Cuando una orden se anula (VOID aprobado por el TM del BAC), Codisa debe
+ * anular también el pedido que recibió: se le envía
+ * `{ "no_transa_mov": "<No_Transa_Mov>" }` (el número que Codisa devolvió al
+ * registrar la venta) y responde `{ "mensaje": "OK", "no_transa_mov": "..." }`.
+ *
+ * Mismo patrón de persistencia que el resto de este archivo (`localStorage`):
+ * lo que no se pudo enviar queda en una cola con reintento automático y
+ * reenvío manual desde Admin → Envíos a Codisa. Una anulación NO se
+ * descarta nunca sola: si Codisa no la recibe, la venta seguiría facturada.
+ */
+
+/** Anulación que Codisa aún no confirmó. `noTransaMov` es `null` cuando no se conoce (ver `anularOrdenEnCodisa`): el operador debe ingresarlo desde Admin. */
+export interface AnulacionCodisaPendiente {
+  ventaId: string
+  noTransaMov: string | null
+  ultimoError: string
+  intentos: number
+  ultimoIntentoEn: string
+}
+
+const CLAVE_CODISA_ANULACIONES_PENDIENTES = 'codisa_anulaciones_pendientes_v1'
+const CLAVE_CODISA_ANULACIONES_ENVIADAS = 'codisa_anulaciones_enviadas_v1'
+/** Reintento automático de anulaciones pendientes con número conocido (cada revisión, tras esperar esto desde el último intento), hasta `MAX_REINTENTOS_ANULACION`. */
+const INTERVALO_REINTENTO_ANULACION_MS = 5 * 60 * 1000
+const INTERVALO_REVISION_ANULACION_MS = 60 * 1000
+const MAX_REINTENTOS_ANULACION = 12
+
+function leerAnulacionesPendientes(): Record<string, AnulacionCodisaPendiente> {
+  return leerJsonWsDf(CLAVE_CODISA_ANULACIONES_PENDIENTES, {})
+}
+
+function leerAnulacionesEnviadas(): Record<string, string> {
+  return leerJsonWsDf(CLAVE_CODISA_ANULACIONES_ENVIADAS, {})
+}
+
+/** `true` si Codisa ya confirmó la anulación de esta orden. */
+export function anulacionCodisaConfirmada(ventaId: string): boolean {
+  return ventaId in leerAnulacionesEnviadas()
+}
+
+/** Anulación de esta orden que sigue pendiente de confirmar por Codisa (o `null`). */
+export function anulacionCodisaPendiente(ventaId: string): AnulacionCodisaPendiente | null {
+  return leerAnulacionesPendientes()[ventaId] ?? null
+}
+
+/** `No_Transa_Mov` conocido de una orden: el guardado en la propia orden o, si no, el de la trazabilidad de envíos. */
+function noTransaMovConocido(ventaId: string, deLaVenta?: string): string | null {
+  return deLaVenta || leerCodisaEnviados()[ventaId]?.noTransaMov || null
+}
+
+/** Un solo POST a `?action=anular`. Éxito = Codisa responde `mensaje: "OK"`. */
+async function intentarAnularEnCodisa(noTransaMov: string): Promise<{ ok: boolean; error?: string }> {
+  const request = { no_transa_mov: noTransaMov }
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  registrarLogCodisa('anular', 'request', request)
+  try {
+    const res = await fetch(WSDF_CONFIG.endpointAnular, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal: controller.signal,
+    })
+    const crudo = await res.json().catch(() => null as unknown)
+    registrarLogCodisa('anular', 'response', { httpStatus: res.status, body: crudo })
+    const body = (Array.isArray(crudo) ? crudo[0] : crudo) as Record<string, unknown> | null
+    const mensaje = typeof body?.mensaje === 'string' ? body.mensaje : typeof body?.error === 'string' ? body.error : undefined
+    if (res.ok && mensaje?.trim().toUpperCase() === 'OK') return { ok: true }
+    return { ok: false, error: mensaje ?? `Codisa respondió HTTP ${res.status} sin mensaje.` }
+  } catch (err) {
+    const abortado = err instanceof DOMException && err.name === 'AbortError'
+    const error = abortado ? 'Codisa no respondió a tiempo.' : `No se pudo contactar a Codisa: ${(err as Error).message}`
+    registrarLogCodisa('anular', 'response', { error })
+    return { ok: false, error }
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+function marcarAnulacionEnviada(ventaId: string): void {
+  const enviadas = leerAnulacionesEnviadas()
+  enviadas[ventaId] = new Date().toISOString()
+  guardarJsonWsDf(CLAVE_CODISA_ANULACIONES_ENVIADAS, enviadas)
+  const pendientes = leerAnulacionesPendientes()
+  if (ventaId in pendientes) {
+    delete pendientes[ventaId]
+    guardarJsonWsDf(CLAVE_CODISA_ANULACIONES_PENDIENTES, pendientes)
+  }
+}
+
+function registrarAnulacionPendiente(ventaId: string, noTransaMov: string | null, error: string): void {
+  const pendientes = leerAnulacionesPendientes()
+  const previo = pendientes[ventaId]
+  pendientes[ventaId] = {
+    ventaId,
+    noTransaMov: noTransaMov ?? previo?.noTransaMov ?? null,
+    ultimoError: error,
+    intentos: (previo?.intentos ?? 0) + 1,
+    ultimoIntentoEn: new Date().toISOString(),
+  }
+  guardarJsonWsDf(CLAVE_CODISA_ANULACIONES_PENDIENTES, pendientes)
+}
+
+/**
+ * Anula en Codisa el pedido de una orden ya anulada en el TM del BAC. Se
+ * llama una vez aprobado el VOID. No lanza: el resultado queda en
+ * localStorage (enviada o pendiente) para el panel de Admin.
+ *
+ * - Con `No_Transa_Mov` conocido: POST a Codisa; si falla, queda pendiente
+ *   con reintento automático.
+ * - Sin número y el pedido NUNCA fue aceptado por Codisa (sigue en la cola
+ *   de pendientes por error de validación/red/rechazo): no hay nada que
+ *   anular en Codisa, y se SACA de la cola para que nadie lo reenvíe después
+ *   ya anulado. Excepción: 'tiempo-agotado' (pudo haber llegado), que se
+ *   trata como "sin número".
+ * - Sin número en cualquier otro caso (ej. orden anterior a este cambio):
+ *   queda pendiente SIN número; el operador debe ingresarlo en Admin
+ *   (`enviarAnulacionCodisaManual`).
+ */
+export async function anularOrdenEnCodisa(ventaId: string, noTransaMovDeLaVenta?: string): Promise<void> {
+  if (anulacionCodisaConfirmada(ventaId)) return
+
+  const noTransaMov = noTransaMovConocido(ventaId, noTransaMovDeLaVenta)
+  if (!noTransaMov) {
+    const ventaPendiente = leerCodisaPendientes()[ventaId]
+    if (ventaPendiente && ventaPendiente.categoriaError !== 'tiempo-agotado') {
+      const pendientes = leerCodisaPendientes()
+      delete pendientes[ventaId]
+      guardarJsonWsDf(CLAVE_CODISA_PENDIENTES, pendientes)
+      marcarAnulacionEnviada(ventaId)
+      return
+    }
+    registrarAnulacionPendiente(
+      ventaId,
+      null,
+      'Codisa no devolvió el número de transacción (No_Transa_Mov) de esta orden: ingréselo para anularla.',
+    )
+    return
+  }
+
+  const resultado = await intentarAnularEnCodisa(noTransaMov)
+  if (resultado.ok) {
+    marcarAnulacionEnviada(ventaId)
+    return
+  }
+  registrarAnulacionPendiente(ventaId, noTransaMov, resultado.error ?? 'Error desconocido')
+}
+
+/**
+ * Reintento manual (botón en Admin). Si la anulación estaba sin número, se
+ * usa el ingresado por el operador (`noTransaMovManual`); se valida que sea
+ * sólo dígitos. Devuelve un mensaje de error o `null` si Codisa confirmó.
+ */
+export async function enviarAnulacionCodisaManual(ventaId: string, noTransaMovManual?: string): Promise<string | null> {
+  const pendiente = leerAnulacionesPendientes()[ventaId]
+  const numero = (noTransaMovManual ?? pendiente?.noTransaMov ?? '').trim()
+  if (!/^\d+$/.test(numero)) return 'El No_Transa_Mov debe contener sólo números.'
+  const resultado = await intentarAnularEnCodisa(numero)
+  if (resultado.ok) {
+    marcarAnulacionEnviada(ventaId)
+    return null
+  }
+  registrarAnulacionPendiente(ventaId, numero, resultado.error ?? 'Error desconocido')
+  return resultado.error ?? 'Error desconocido'
+}
+
+/** Anulaciones pendientes de confirmar por Codisa, más recientes primero (panel de Admin). */
+export function obtenerAnulacionesCodisaPendientes(): AnulacionCodisaPendiente[] {
+  return Object.values(leerAnulacionesPendientes()).sort((a, b) => b.ultimoIntentoEn.localeCompare(a.ultimoIntentoEn))
+}
+
+function revisarAnulacionesCodisaPendientes(): void {
+  const ahora = Date.now()
+  Object.values(leerAnulacionesPendientes()).forEach((item) => {
+    if (!item.noTransaMov) return // sin número: requiere al operador
+    if (item.intentos >= 1 + MAX_REINTENTOS_ANULACION) return // agotado: sólo manual
+    if (new Date(item.ultimoIntentoEn).getTime() + INTERVALO_REINTENTO_ANULACION_MS > ahora) return
+    void intentarAnularEnCodisa(item.noTransaMov).then((resultado) => {
+      if (resultado.ok) marcarAnulacionEnviada(item.ventaId)
+      else registrarAnulacionPendiente(item.ventaId, item.noTransaMov, resultado.error ?? 'Error desconocido')
+    })
+  })
+}
+
+let revisionAnulacionesIniciada = false
+
+/** Arranca el reintento automático de anulaciones pendientes. Llamar UNA vez al arrancar la app (ver `App.tsx`). */
+export function iniciarRevisionAnulacionesCodisa(): void {
+  if (revisionAnulacionesIniciada) return
+  revisionAnulacionesIniciada = true
+  setInterval(revisarAnulacionesCodisaPendientes, INTERVALO_REVISION_ANULACION_MS)
 }
 
 /**

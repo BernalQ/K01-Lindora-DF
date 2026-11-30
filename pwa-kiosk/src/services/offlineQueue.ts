@@ -104,3 +104,15 @@ export async function marcarVentaCancelada(
   await tx.done
   return { estado: 'cancelada', venta: existente.venta }
 }
+
+/** Guarda en la orden el `No_Transa_Mov` que Codisa devolvió al registrarla (necesario para anularla en Codisa). No hace nada si la orden no existe. */
+export async function guardarNoTransaMovCodisa(id: string, noTransaMov: string): Promise<void> {
+  const db = await getDB()
+  const tx = db.transaction(STORE, 'readwrite')
+  const existente = await tx.store.get(id)
+  if (existente) {
+    existente.venta = { ...existente.venta, codisaNoTransaMov: noTransaMov }
+    await tx.store.put(existente)
+  }
+  await tx.done
+}

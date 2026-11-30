@@ -36,6 +36,11 @@ import {
   obtenerResumenCodisaOrdenes,
   reenviarOrdenCodisaManual,
   limpiarCodisaPendientes,
+  anularOrdenEnCodisa,
+  anulacionCodisaConfirmada,
+  anulacionCodisaPendiente,
+  obtenerAnulacionesCodisaPendientes,
+  enviarAnulacionCodisaManual,
   type EnvioCodisaPendiente,
 } from '../../services/wsdf'
 import type { Product } from '../../types/catalog'
@@ -225,12 +230,12 @@ function MenuAdmin({ onSeleccionar }: { onSeleccionar: (vista: VistaAdmin) => vo
   // insignia se actualice sola sin que el operador tenga que salir y volver
   // a entrar al menú.
   const [pendientesAws, setPendientesAws] = useState(() => obtenerResumenAwsVentas().pendientes.length)
-  const [pendientesCodisa, setPendientesCodisa] = useState(() => obtenerResumenCodisaOrdenes().pendientes.length)
+  const [pendientesCodisa, setPendientesCodisa] = useState(() => obtenerResumenCodisaOrdenes().pendientes.length + obtenerAnulacionesCodisaPendientes().length)
 
   useEffect(() => {
     const intervalo = setInterval(() => {
       setPendientesAws(obtenerResumenAwsVentas().pendientes.length)
-      setPendientesCodisa(obtenerResumenCodisaOrdenes().pendientes.length)
+      setPendientesCodisa(obtenerResumenCodisaOrdenes().pendientes.length + obtenerAnulacionesCodisaPendientes().length)
     }, INTERVALO_REFRESCO_PENDIENTES_MS)
     return () => clearInterval(intervalo)
   }, [])
@@ -684,6 +689,8 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
   const [mostrarConfirmacionCancelar, setMostrarConfirmacionCancelar] = useState(false)
   /** `true` mientras se espera la respuesta del `VOID` enviado al Transaction Manager del BAC. */
   const [enviandoVoid, setEnviandoVoid] = useState(false)
+  // Fuerza re-render cuando termina la anulación en Codisa (su resultado vive en localStorage, ver `anularOrdenEnCodisa`).
+  const [, setTickCodisa] = useState(0)
   /**
    * Resultado del `VOID` enviado al datáfono, mostrado en su propio pop-up
    * de desenlace (aprobado/rechazado) — mismo patrón que `resultadoTm` en
@@ -775,6 +782,10 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
             authorizationNumber: resultado.authorizationNumber ?? venta.autorizacionDatafono,
             referenceNumber: resultado.referenceNumber ?? venta.referenciaDatafono,
           })
+          // Anula también el pedido en Codisa (`No_Transa_Mov` guardado al
+          // venderla). En segundo plano: no retrasa el comprobante; si falla
+          // queda pendiente en Admin → Envíos a Codisa.
+          void anularOrdenEnCodisa(venta.id, venta.codisaNoTransaMov).finally(() => setTickCodisa((n) => n + 1))
         } else if (marcada.estado === 'ya-cancelada') {
           ventaParaTicket = marcada.venta
           onCancelada(marcada.venta)
@@ -810,6 +821,19 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
             </span>
           )}
         </div>
+      )}
+      {cancelada && (
+        <p
+          className={`mb-4 text-sm font-semibold ${
+            anulacionCodisaConfirmada(venta.id) ? 'text-green-700' : 'text-amber-700'
+          }`}
+        >
+          {anulacionCodisaConfirmada(venta.id)
+            ? t('admin.codisaAnulacionOk')
+            : anulacionCodisaPendiente(venta.id)
+              ? t('admin.codisaAnulacionPendiente')
+              : t('admin.codisaAnulacionEnviando')}
+        </p>
       )}
       {(venta.autorizacionDatafono || venta.referenciaDatafono) && (
         <div className="mb-4 flex flex-wrap gap-4 text-sm text-wood-700">
@@ -1562,8 +1586,29 @@ function PanelCodisaOrdenes() {
   // confirmación (`admin.codisaOrdenesLimpiarConfirmarMensaje`) deja ese
   // riesgo explícito antes de permitir la acción.
   const [confirmarLimpiar, setConfirmarLimpiar] = useState(false)
+  const [anulaciones, setAnulaciones] = useState(() => obtenerAnulacionesCodisaPendientes())
+  const [numerosManuales, setNumerosManuales] = useState<Record<string, string>>({})
+  const [reenviandoAnulacion, setReenviandoAnulacion] = useState<string | null>(null)
+  const [errorAnulacion, setErrorAnulacion] = useState<Record<string, string>>({})
 
-  const refrescar = () => setResumen(obtenerResumenCodisaOrdenes())
+  const refrescar = () => {
+    setResumen(obtenerResumenCodisaOrdenes())
+    setAnulaciones(obtenerAnulacionesCodisaPendientes())
+  }
+
+  const reenviarAnulacion = async (ventaId: string, numeroManual?: string) => {
+    setReenviandoAnulacion(ventaId)
+    try {
+      const error = await enviarAnulacionCodisaManual(ventaId, numeroManual)
+      setErrorAnulacion((prev) => {
+        const { [ventaId]: _quitado, ...resto } = prev
+        return error ? { ...resto, [ventaId]: error } : resto
+      })
+    } finally {
+      setReenviandoAnulacion(null)
+      refrescar()
+    }
+  }
 
   const reenviar = async (ventaId: string) => {
     setReenviando(ventaId)
@@ -1658,6 +1703,54 @@ function PanelCodisaOrdenes() {
           </div>
         )}
       </div>
+
+      {anulaciones.length > 0 && (
+        <div className="flex flex-col gap-3">
+          <h3 className="text-sm font-bold tracking-wide text-wood-500 uppercase">
+            {t('admin.codisaAnulacionesPendientesTitle', { cantidad: String(anulaciones.length) })}
+          </h3>
+          <div className="flex flex-col divide-y divide-wood-100 rounded-xl bg-white shadow-sm shadow-wood-900/5">
+            {anulaciones.map((item) => (
+              <div key={item.ventaId} className="flex flex-col gap-2 px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-mono font-bold text-wood-900">#{item.ventaId}</span>
+                  {item.noTransaMov && <span className="font-mono text-xs text-wood-500">{item.noTransaMov}</span>}
+                </div>
+                <p className="text-xs text-wood-500">{errorAnulacion[item.ventaId] ?? item.ultimoError}</p>
+                {item.noTransaMov ? (
+                  <button
+                    type="button"
+                    onClick={() => reenviarAnulacion(item.ventaId)}
+                    disabled={reenviandoAnulacion === item.ventaId}
+                    className="self-start rounded-xl bg-brand-red px-4 py-2 text-sm font-bold text-white transition-transform active:scale-95 disabled:opacity-60"
+                  >
+                    {reenviandoAnulacion === item.ventaId ? t('admin.awsVentasReenviando') : t('admin.awsVentasReenviar')}
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={numerosManuales[item.ventaId] ?? ''}
+                      onChange={(e) => setNumerosManuales((prev) => ({ ...prev, [item.ventaId]: e.target.value }))}
+                      placeholder={t('admin.codisaAnulacionNumero')}
+                      className="w-44 rounded-xl border border-wood-200 px-3 py-2 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => reenviarAnulacion(item.ventaId, numerosManuales[item.ventaId] ?? '')}
+                      disabled={reenviandoAnulacion === item.ventaId}
+                      className="rounded-xl bg-brand-red px-4 py-2 text-sm font-bold text-white transition-transform active:scale-95 disabled:opacity-60"
+                    >
+                      {reenviandoAnulacion === item.ventaId ? t('admin.awsVentasReenviando') : t('admin.codisaAnulacionEnviar')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-col gap-3">
         <h3 className="text-sm font-bold tracking-wide text-wood-500 uppercase">

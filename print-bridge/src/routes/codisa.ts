@@ -58,7 +58,7 @@ export const codisaRouter = Router()
  * `coderror`/`success` en 1/0 según corresponda, para que `wsdf.ts` lo trate
  * igual que hoy trata cualquier otra respuesta no exitosa de Codisa.
  */
-async function reenviarACodisa(accion: 'orden' | 'cliente', body: unknown): Promise<{ status: number; json: unknown }> {
+async function reenviarACodisa(accion: 'orden' | 'cliente' | 'anular', body: unknown): Promise<{ status: number; json: unknown }> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
@@ -92,5 +92,20 @@ codisaRouter.post('/codisa/cliente', async (req, res) => {
   } catch (err) {
     console.error('[print-bridge] Error reenviando búsqueda de cliente a Codisa:', err)
     res.status(502).json({ coderror: '1', mensaje: `No se pudo contactar a Codisa: ${(err as Error).message}` })
+  }
+})
+
+/**
+ * Anulación de un pedido ya registrado en Codisa (`df_api.php?action=anular`).
+ * Body esperado: `{ "no_transa_mov": "<No_Transa_Mov devuelto por Codisa al registrar la venta>" }`;
+ * Codisa responde `{ "mensaje": "OK", "no_transa_mov": "..." }`.
+ */
+codisaRouter.post('/codisa/anular', async (req, res) => {
+  try {
+    const { status, json } = await reenviarACodisa('anular', req.body)
+    res.status(status).json(json)
+  } catch (err) {
+    console.error('[print-bridge] Error reenviando anulación a Codisa:', err)
+    res.status(502).json({ mensaje: `No se pudo contactar a Codisa: ${(err as Error).message}` })
   }
 })

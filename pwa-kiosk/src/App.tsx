@@ -18,6 +18,7 @@ import { solicitarResincronizacion } from './services/kioskoSyncPolling'
 // Arranca el revisor de reintentos automáticos hacia AWS (envíos fallidos
 // de `services/awsVentas.ts` que esperan su próximo intento cada 30 min).
 import { iniciarRevisionAwsVentas } from './services/awsVentas'
+import { iniciarRevisionAnulacionesCodisa } from './services/wsdf'
 
 type Screen = 'welcome' | 'mesaSetup' | 'menu' | 'payment' | 'cedula' | 'registroCliente' | 'admin'
 
@@ -32,6 +33,7 @@ function App() {
   useEffect(() => {
     solicitarResincronizacion()
     iniciarRevisionAwsVentas()
+    iniciarRevisionAnulacionesCodisa()
   }, [])
   const [cedulaPendiente, setCedulaPendiente] = useState('')
   const clearCart = useCartStore((s) => s.clear)

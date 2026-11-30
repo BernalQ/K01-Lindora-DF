@@ -12,7 +12,7 @@
  */
 
 export type FaseLogCodisa = 'request' | 'response'
-export type OperacionLogCodisa = 'cliente' | 'orden'
+export type OperacionLogCodisa = 'cliente' | 'orden' | 'anular'
 
 export interface LogCodisaEntry {
   timestamp: string

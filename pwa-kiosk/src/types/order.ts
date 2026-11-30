@@ -78,6 +78,14 @@ export interface Venta {
   autorizacionDatafono?: string
   referenciaDatafono?: string
   /**
+   * `No_Transa_Mov` que Codisa devolvió al registrar esta venta
+   * (`?action=orden`). Es el número que se envía a Codisa para anularla
+   * (`?action=anular`, ver `anularOrdenEnCodisa` en `services/wsdf.ts`).
+   * Se guarda cuando Codisa confirma el pedido; ventas anteriores a este
+   * campo no lo tienen.
+   */
+  codisaNoTransaMov?: string
+  /**
    * Auditoría de cancelación. Una orden nunca se borra: al anularse (VOID
    * aprobado por el TM, `responseCode "00"`) pasa de `'ACTIVE'` a
    * `'CANCELLED'` y se llenan `cancelledAt`/`cancelledBy`. Ausente (ventas

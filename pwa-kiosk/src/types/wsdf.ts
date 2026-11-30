@@ -156,4 +156,6 @@ export interface ResultadoOrdenCodisa {
   categoria: CategoriaResultadoOrdenCodisa
   mensaje: string
   permiteReintentar: boolean
+  /** `No_Transa_Mov` que Codisa devuelve al registrar el pedido (sólo en 'enviado'); es el número que pide la anulación (`?action=anular`). */
+  noTransaMov?: string
 }
