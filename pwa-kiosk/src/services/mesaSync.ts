@@ -1,4 +1,4 @@
-import { aplicarLockRemoto, aplicarUnlockRemoto } from './mesaLocks'
+import { aplicarLockRemoto, aplicarUnlockRemoto, reconciliarBloqueosRemotos } from './mesaLocks'
 
 /**
  * Contrato JSON de sincronización de mesas entre kioskos físicos (ver
@@ -15,8 +15,14 @@ export interface MensajeLockTable {
   action: 'lockTable'
   /** Identificador de mesa (en este kiosko, la raza de ganado elegida en `MesaSetupScreen`, ver `services/mesaLocks.ts`). */
   tableId: string
-  /** Consecutivo de la orden que ocupa la mesa (ver `services/consecutivo.ts`, ej. "0100000123"). */
-  orderId: string
+  /**
+   * Consecutivo de la orden que ocupa la mesa (ver `services/consecutivo.ts`,
+   * ej. "0100000123"). Ausente en una RESERVA: se envía apenas se elige la
+   * mesa (aún no hay orden) para que el otro kiosko no la ofrezca mientras
+   * se arma y cobra el pedido; al confirmarse la orden llega otro `lockTable`
+   * con `orderId` que la reemplaza.
+   */
+  orderId?: string
   /** `CAJA_ID` de la caja/kiosko que originó el bloqueo (ej. "K001"). */
   source: string
 }
@@ -25,11 +31,24 @@ export interface MensajeLockTable {
 export interface MensajeUnlockTable {
   action: 'unlockTable'
   tableId: string
+  /** Orden que ocupaba la mesa cuando se liberó (si la tenía): el receptor ignora el aviso si su bloqueo ya es de OTRA orden (aviso obsoleto). */
+  orderId?: string
   /** `CAJA_ID` si fue una liberación manual (ej. "Cancelar Orden"), o el literal `"AUTO_TIMEOUT"` si fue por vencimiento de los 30 minutos (ver `services/mesaLocks.ts`). */
   source: string
 }
 
-export type MensajeMesaSync = MensajeLockTable | MensajeUnlockTable
+/**
+ * Estado completo de mesas ocupadas que reporta un kiosko cada pocos
+ * segundos (ver `enviarSnapshotMesas` en `services/mesaLocks.ts`): permite
+ * al otro kiosko corregir cualquier `lockTable`/`unlockTable` que se haya
+ * perdido en el camino.
+ */
+export interface MensajeMesaSnapshot {
+  action: 'mesaSnapshot'
+  tables: Record<string, { orderId?: string; source: string }>
+}
+
+export type MensajeMesaSync = MensajeLockTable | MensajeUnlockTable | MensajeMesaSnapshot
 
 /**
  * Punto de entrada único para mensajes de sincronización de mesas RECIBIDOS
@@ -45,7 +64,9 @@ export type MensajeMesaSync = MensajeLockTable | MensajeUnlockTable
 export function recibirMensajeMesaSync(mensaje: MensajeMesaSync): void {
   if (mensaje.action === 'lockTable') {
     aplicarLockRemoto(mensaje.tableId, mensaje.orderId, mensaje.source)
-  } else {
-    aplicarUnlockRemoto(mensaje.tableId)
+  } else if (mensaje.action === 'unlockTable') {
+    aplicarUnlockRemoto(mensaje.tableId, mensaje.orderId, mensaje.source)
+  } else if (mensaje.action === 'mesaSnapshot') {
+    reconciliarBloqueosRemotos(mensaje.tables ?? {})
   }
 }

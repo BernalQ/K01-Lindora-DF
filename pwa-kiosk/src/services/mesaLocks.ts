@@ -2,6 +2,7 @@ import { CAJA_ID } from './consecutivo'
 import type { MensajeMesaSync } from './mesaSync'
 import { registrarEventoSync } from './kioskoSyncLogs'
 import { enviarAOtroKiosko } from './kioskoTransport'
+import { useSyncStatusStore } from '../store/syncStatusStore'
 
 /**
  * Bloqueo temporal de identificadores de mesa (razas de ganado), SINCRONIZADO
@@ -86,8 +87,25 @@ function crearCanal(): BroadcastChannel | null {
 
 const canal = crearCanal()
 
-/** Notifica a otras pestañas/ventanas de este mismo dispositivo que el mapa de bloqueos cambió. */
+/**
+ * Suscriptores de ESTA misma pestaña (ver `suscribirCambiosMesaLocks`).
+ * `BroadcastChannel` nunca entrega un mensaje a la misma instancia que lo
+ * emitió, y el evento `storage` tampoco se dispara en la pestaña que escribió
+ * — así que sin esta lista un bloqueo que llega del OTRO kiosko no
+ * refrescaba la pantalla de selección de mesa abierta hasta su próximo
+ * polling (hasta 15 s con la mesa ya ocupada viéndose "disponible").
+ */
+const suscriptoresLocales = new Set<() => void>()
+
+/** Notifica a esta pestaña y a otras pestañas/ventanas de este mismo dispositivo que el mapa de bloqueos cambió. */
 function notificarCambio(): void {
+  suscriptoresLocales.forEach((cb) => {
+    try {
+      cb()
+    } catch (err) {
+      console.warn('[mesaLocks] Error en suscriptor de cambios de mesas:', err)
+    }
+  })
   try {
     canal?.postMessage({ tipo: 'cambio' })
   } catch {
@@ -131,21 +149,23 @@ function guardarBloqueos(bloqueos: MapaBloqueos): void {
 function limpiarVencidos(bloqueos: MapaBloqueos, opts: { emitirAuto: boolean }): MapaBloqueos {
   const ahora = Date.now()
   const limpio: MapaBloqueos = {}
-  const vencidas: string[] = []
+  const vencidas: { mesaId: string; orderId?: string }[] = []
   for (const [mesaId, registro] of Object.entries(bloqueos)) {
     if (registro.bloqueadoEn + DURACION_BLOQUEO_MS > ahora) {
       limpio[mesaId] = registro
     } else {
-      vencidas.push(mesaId)
+      vencidas.push({ mesaId, orderId: registro.orderId })
     }
   }
   if (vencidas.length > 0) {
     guardarBloqueos(limpio)
     notificarCambio()
     if (opts.emitirAuto) {
-      for (const mesaId of vencidas) {
-        registrarEventoSync('Mesa liberada', { mesaId, source: 'AUTO_TIMEOUT' })
-        enviarMensajeMesaSync({ action: 'unlockTable', tableId: mesaId, source: 'AUTO_TIMEOUT' })
+      for (const { mesaId, orderId } of vencidas) {
+        registrarEventoSync('Mesa liberada', { mesaId, orderId, source: 'AUTO_TIMEOUT' })
+        // `orderId` evita que este aviso (viejo) borre en el otro kiosko un
+        // bloqueo NUEVO de esa misma mesa (otra orden) — ver `aplicarUnlockRemoto`.
+        enviarMensajeMesaSync({ action: 'unlockTable', tableId: mesaId, orderId, source: 'AUTO_TIMEOUT' })
       }
     }
   }
@@ -192,9 +212,11 @@ export function bloquearMesa(mesaId: string, orderId?: string): void {
   guardarBloqueos(bloqueos)
   notificarCambio()
   registrarEventoSync('Mesa ocupada', { mesaId, orderId, source: CAJA_ID })
-  if (orderId) {
-    enviarMensajeMesaSync({ action: 'lockTable', tableId: mesaId, orderId, source: CAJA_ID })
-  }
+  // Siempre se sincroniza: sin `orderId` es una RESERVA (la mesa se acaba de
+  // elegir y aún no hay orden), para que el otro kiosko no la ofrezca durante
+  // los minutos que toma armar el pedido y cobrar. Al confirmarse la orden se
+  // vuelve a llamar con `orderId` y reemplaza a la reserva en ambos kioskos.
+  enviarMensajeMesaSync({ action: 'lockTable', tableId: mesaId, orderId, source: CAJA_ID })
 }
 
 /** Conjunto de identificadores de mesa actualmente bloqueados (vigentes, en cualquier kiosko). */
@@ -216,11 +238,12 @@ export function liberarMesa(mesaId: string): void {
   if (!mesaId) return
   const bloqueos = limpiarVencidos(leerBloqueos(), { emitirAuto: false })
   if (!(mesaId in bloqueos)) return
+  const orderId = bloqueos[mesaId].orderId
   delete bloqueos[mesaId]
   guardarBloqueos(bloqueos)
   notificarCambio()
-  registrarEventoSync('Mesa liberada', { mesaId, source: CAJA_ID })
-  enviarMensajeMesaSync({ action: 'unlockTable', tableId: mesaId, source: CAJA_ID })
+  registrarEventoSync('Mesa liberada', { mesaId, orderId, source: CAJA_ID })
+  enviarMensajeMesaSync({ action: 'unlockTable', tableId: mesaId, orderId, source: CAJA_ID })
 }
 
 /**
@@ -233,7 +256,7 @@ export function liberarMesa(mesaId: string): void {
  * `RegistroBloqueo.bloqueadoEn`), así que el vencimiento de 30 minutos queda
  * calculado de forma independiente en cada kiosko.
  */
-export function aplicarLockRemoto(mesaId: string, orderId: string, source: string): void {
+export function aplicarLockRemoto(mesaId: string, orderId: string | undefined, source: string): void {
   if (!mesaId) return
   const bloqueos = limpiarVencidos(leerBloqueos(), { emitirAuto: false })
   bloqueos[mesaId] = { bloqueadoEn: Date.now(), orderId, source }
@@ -247,10 +270,22 @@ export function aplicarLockRemoto(mesaId: string, orderId: string, source: strin
  * `"AUTO_TIMEOUT"`, ver `services/mesaSync.ts` -> `recibirMensajeMesaSync`):
  * libera la mesa localmente sin reemitir el mensaje.
  */
-export function aplicarUnlockRemoto(mesaId: string): void {
+export function aplicarUnlockRemoto(mesaId: string, orderId?: string, source?: string): void {
   if (!mesaId) return
   const bloqueos = leerBloqueos()
   if (!(mesaId in bloqueos)) return
+  const local = bloqueos[mesaId]
+  // Aviso OBSOLETO: el bloqueo local ya es de otra orden (ej. se hizo una
+  // orden nueva en esta mesa justo antes de que llegara el vencimiento
+  // automático de la anterior). Se ignora para no liberar una mesa ocupada.
+  const esDeOtraOrden = orderId !== undefined && local.orderId !== undefined && local.orderId !== orderId
+  // Un vencimiento de una simple RESERVA (sin orden) no puede liberar un
+  // bloqueo que ya tiene una orden confirmada.
+  const vencimientoDeReservaVsOrden = source === 'AUTO_TIMEOUT' && orderId === undefined && local.orderId !== undefined
+  if (esDeOtraOrden || vencimientoDeReservaVsOrden) {
+    registrarEventoSync('Liberación ignorada', { mesaId, ordenAviso: orderId, ordenLocal: local.orderId, source })
+    return
+  }
   delete bloqueos[mesaId]
   guardarBloqueos(bloqueos)
   notificarCambio()
@@ -302,11 +337,13 @@ export function suscribirCambiosMesaLocks(callback: () => void): () => void {
   const manejarEventoStorage = (e: StorageEvent) => {
     if (e.key === STORAGE_KEY) callback()
   }
+  suscriptoresLocales.add(callback)
 
   canal?.addEventListener('message', manejarMensajeCanal)
   window.addEventListener('storage', manejarEventoStorage)
 
   return () => {
+    suscriptoresLocales.delete(callback)
     canal?.removeEventListener('message', manejarMensajeCanal)
     window.removeEventListener('storage', manejarEventoStorage)
   }
@@ -331,23 +368,87 @@ export function obtenerSnapshotMesas(): Record<string, { orderId?: string; sourc
 }
 
 /**
- * Reemplaza por completo el mapa de bloqueos local con el `tables` recibido
- * en una respuesta `syncConfig` del otro kiosko (ver
- * `services/kioskoSync.ts` -> `aplicarRespuestaSyncConfig`). A diferencia de
- * `aplicarLockRemoto`/`aplicarUnlockRemoto` (que ajustan una mesa puntual a
- * partir de un mensaje `lockTable`/`unlockTable` en tiempo real), esto adopta
- * de una sola vez el estado completo reportado por el otro kiosko — pensado
- * para el catch-up de un kiosko que estuvo desconectado, no para el flujo
- * normal de ocupar/liberar una mesa (por eso NO reemite ningún mensaje de
- * salida). Cada mesa adoptada arranca su propio conteo de 30 minutos desde
- * AHORA (mismo criterio que `aplicarLockRemoto`).
+ * Gracia antes de dar por "borrado" un bloqueo remoto que NO aparece en un
+ * snapshot: un bloqueo recién aplicado por un `lockTable` puede no estar
+ * todavía en un snapshot que se generó un instante antes en el otro kiosko
+ * (ej. llegó con reintento); sin esta gracia se borraría a tiempo de ser
+ * re-agregado por el siguiente snapshot, dejando la mesa "libre" unos segundos.
  */
-export function reemplazarBloqueos(tables: Record<string, { orderId?: string; source: string }>): void {
+const GRACIA_RECONCILIACION_MS = 20_000
+
+/** Conflictos de mesa ya registrados en la bitácora (ver `reconciliarBloqueosRemotos`). */
+const conflictosRegistrados = new Set<string>()
+
+/**
+ * Reconcilia los bloqueos que tienen su ORIGEN en el otro kiosko
+ * (`source !== CAJA_ID`) con el snapshot que éste reporta (`tables`). Es lo
+ * que hace "autosanable" la sincronización de mesas: un `lockTable` o
+ * `unlockTable` que se perdió (red caída, reinicio del servicio de sync, cola
+ * vaciada sin llegar a la PWA) se corrige solo con el siguiente snapshot,
+ * sin depender de que el mensaje original llegue. Se usa tanto con el
+ * snapshot periódico (`mesaSnapshot`) como con la respuesta `syncConfig`.
+ *
+ * - Falta localmente (o la orden difiere): se agrega/actualiza como un
+ *   `lockTable` recibido (el conteo de 30 min arranca desde ahora).
+ * - Ya existe igual: no se toca (no renueva el vencimiento).
+ * - Existe localmente, es de origen remoto y ya no está en el snapshot: se
+ *   libera (se perdió el `unlockTable`), salvo que sea muy reciente.
+ * - Los bloqueos PROPIOS (`source === CAJA_ID`) nunca se tocan: este kiosko
+ *   es la autoridad de lo que él ocupa (por ejemplo, una reserva en curso
+ *   que el otro kiosko aún no conoce).
+ */
+export function reconciliarBloqueosRemotos(tables: Record<string, { orderId?: string; source: string }>): void {
   const ahora = Date.now()
-  const nuevoMapa: MapaBloqueos = {}
-  for (const [mesaId, registro] of Object.entries(tables)) {
-    nuevoMapa[mesaId] = { bloqueadoEn: ahora, orderId: registro.orderId, source: registro.source }
+  const bloqueos = limpiarVencidos(leerBloqueos(), { emitirAuto: false })
+  let cambio = false
+
+  for (const [mesaId, remoto] of Object.entries(tables)) {
+    if (!mesaId || remoto.source === CAJA_ID) continue // lo propio no se reconcilia
+    const local = bloqueos[mesaId]
+    if (local && local.source === CAJA_ID) {
+      // Ambos kioskos reclaman la misma mesa (la eligieron casi a la vez, antes
+      // de que llegara la reserva del otro). Este kiosko conserva la suya; se
+      // deja constancia una sola vez por conflicto para no llenar la bitácora.
+      const claveConflicto = `${mesaId}|${local.orderId ?? ''}|${remoto.orderId ?? ''}`
+      if (!conflictosRegistrados.has(claveConflicto)) {
+        conflictosRegistrados.add(claveConflicto)
+        registrarEventoSync('Conflicto de mesa', { mesaId, ordenLocal: local.orderId, ordenRemota: remoto.orderId, remoto: remoto.source })
+      }
+      continue
+    }
+    if (!local || local.orderId !== remoto.orderId) {
+      bloqueos[mesaId] = { bloqueadoEn: ahora, orderId: remoto.orderId, source: remoto.source }
+      registrarEventoSync('Mesa ocupada', { mesaId, orderId: remoto.orderId, source: remoto.source, via: 'reconciliación' })
+      cambio = true
+    }
   }
-  guardarBloqueos(nuevoMapa)
-  notificarCambio()
+
+  for (const [mesaId, local] of Object.entries(bloqueos)) {
+    if (local.source === CAJA_ID || mesaId in tables) continue
+    if (ahora - local.bloqueadoEn < GRACIA_RECONCILIACION_MS) continue
+    delete bloqueos[mesaId]
+    registrarEventoSync('Mesa liberada', { mesaId, orderId: local.orderId, source: local.source, via: 'reconciliación' })
+    cambio = true
+  }
+
+  if (cambio) {
+    guardarBloqueos(bloqueos)
+    notificarCambio()
+  }
 }
+
+/** Cada cuánto se envía al otro kiosko el snapshot de mesas para autosanar mensajes perdidos (ver `reconciliarBloqueosRemotos`). Es un POST diminuto. */
+const INTERVALO_SNAPSHOT_MESAS_MS = 15_000
+
+/**
+ * Envía al otro kiosko el estado completo de mesas ocupadas (`mesaSnapshot`).
+ * Sólo si el otro kiosko figura disponible: si está caído, el chequeo de salud
+ * lo detecta y, al volver, la resincronización (`syncConfig`) más el
+ * siguiente snapshot lo ponen al día.
+ */
+export function enviarSnapshotMesas(): void {
+  if (!useSyncStatusStore.getState().remotoDisponible) return
+  enviarMensajeMesaSync({ action: 'mesaSnapshot', tables: obtenerSnapshotMesas() })
+}
+
+setInterval(enviarSnapshotMesas, INTERVALO_SNAPSHOT_MESAS_MS)

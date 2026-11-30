@@ -67,6 +67,14 @@ export default function MesaSetupScreen({ onContinuar, onCancelar }: MesaSetupSc
 
   const handleContinuar = () => {
     if (!puedeContinuar) return
+    // Re-validación al momento de continuar: la lista `bloqueadas` de la
+    // pantalla pudo quedar desactualizada si el otro kiosko ocupó esta mesa
+    // justo antes de presionar el botón.
+    const vigentes = mesasBloqueadas()
+    if (vigentes.has(raza)) {
+      setBloqueadas(vigentes)
+      return
+    }
     onContinuar(raza, Boolean(compartida), Boolean(paraLlevar))
   }
 

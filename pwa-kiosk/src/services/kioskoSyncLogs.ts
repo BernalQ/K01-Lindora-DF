@@ -12,6 +12,8 @@
 export type TipoEventoSync =
   | 'Mesa ocupada'
   | 'Mesa liberada'
+  | 'Liberación ignorada'
+  | 'Conflicto de mesa'
   | 'Precio actualizado'
   | 'Disponibilidad actualizada'
   | 'Sincronización iniciada'

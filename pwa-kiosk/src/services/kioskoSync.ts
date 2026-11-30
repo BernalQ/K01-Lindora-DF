@@ -2,7 +2,7 @@ import { PRODUCTS } from '../data/catalog'
 import { enviarAOtroKiosko } from './kioskoTransport'
 import { obtenerOverrides, aplicarPrecioRemoto, aplicarDisponibilidadRemota } from './catalogOverrides'
 import { obtenerConfigVersion, fijarConfigVersion } from './configVersion'
-import { obtenerSnapshotMesas, reemplazarBloqueos } from './mesaLocks'
+import { obtenerSnapshotMesas, reconciliarBloqueosRemotos } from './mesaLocks'
 import { registrarEventoSync } from './kioskoSyncLogs'
 
 /**
@@ -91,6 +91,11 @@ export function solicitarResincronizacion(): void {
  * procesó) y no hace falta tocar nada.
  */
 export function aplicarRespuestaSyncConfig(respuesta: MensajeSyncConfigResponse): void {
+  // Las mesas se reconcilian SIEMPRE (no dependen de `configVersion`, que sólo
+  // sube con cambios de precio/agotado): así un `lockTable`/`unlockTable`
+  // perdido mientras el otro kiosko estuvo caído se corrige al reconectar.
+  reconciliarBloqueosRemotos(respuesta.tables)
+
   if (respuesta.configVersion <= obtenerConfigVersion()) {
     registrarEventoSync('Sincronización completada', { aplicado: false, configVersion: respuesta.configVersion })
     return
@@ -102,7 +107,6 @@ export function aplicarRespuestaSyncConfig(respuesta: MensajeSyncConfigResponse)
   for (const [productId, available] of Object.entries(respuesta.availability)) {
     aplicarDisponibilidadRemota(PRODUCTS, productId, available)
   }
-  reemplazarBloqueos(respuesta.tables)
   fijarConfigVersion(respuesta.configVersion)
   registrarEventoSync('Sincronización completada', { aplicado: true, configVersion: respuesta.configVersion })
 }
