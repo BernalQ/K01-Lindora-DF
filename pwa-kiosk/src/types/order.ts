@@ -1,6 +1,9 @@
 import type { GuarnicionSeleccionada, TerminoCoccion } from './catalog'
 import type { Cliente, TipoPago } from './factura'
 
+/** Método de pago de una orden (se envía a Codisa como `metodo_pago`: EF / TA / SM, ver `services/cobroManual.ts`). */
+export type MetodoPago = 'efectivo' | 'tarjeta' | 'sinpe'
+
 export interface OrderItem {
   productId: string
   name: string
@@ -85,6 +88,19 @@ export interface Venta {
    * campo no lo tienen.
    */
   codisaNoTransaMov?: string
+  /**
+   * Cómo se cobró la orden. Kioskos con datáfono (K001/K002): siempre
+   * `'tarjeta'`. Kioskos de cobro manual (K003/K004, ver
+   * `services/cobroManual.ts`): lo elige el operador. Ausente en órdenes
+   * anteriores a este campo (se tratan como `'tarjeta'`).
+   */
+  metodoPago?: MetodoPago
+  /** Celular desde el que se hizo el SINPE Móvil (sólo `metodoPago: 'sinpe'`). */
+  telefonoSinpe?: string
+  /** Últimos 4 dígitos de la tarjeta: tecleados (cobro manual) o tomados de `maskedCardNumber` del TM del BAC. */
+  tarjetaUltimos4?: string
+  /** `true` si el cobro fue manual (sin datáfono): K003/K004. */
+  cobroManual?: boolean
   /**
    * Auditoría de cancelación. Una orden nunca se borra: al anularse (VOID
    * aprobado por el TM, `responseCode "00"`) pasa de `'ACTIVE'` a

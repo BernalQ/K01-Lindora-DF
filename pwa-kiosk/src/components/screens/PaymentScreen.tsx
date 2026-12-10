@@ -11,6 +11,8 @@ import {
 import PrecioConIvi from '../ui/PrecioConIvi'
 import ProductImage from '../ui/ProductImage'
 import DatafonoPopup from '../ui/DatafonoPopup'
+import CobroManualModal from '../ui/CobroManualModal'
+import { ES_CAJA_COBRO_MANUAL, ultimosCuatroDigitos, type DatosCobroManual } from '../../services/cobroManual'
 import PersonalizarModal from '../ui/PersonalizarModal'
 import { cartItemCount, cartTotal, lineTerminosTexto, useCartStore } from '../../store/cartStore'
 import { useMesaStore } from '../../store/mesaStore'
@@ -119,7 +121,12 @@ export default function PaymentScreen({
   // se limpia a `null` en `handleCerrarDatafono` para cerrar el pop-up)
   // justo antes de esa limpieza, para que el efecto de confirmación de
   // venta (más abajo) pueda leerla al armar `nuevaVenta`.
-  const datosDatafonoAprobadoRef = useRef<{ autorizacion?: string; referencia?: string } | null>(null)
+  const datosDatafonoAprobadoRef = useRef<{ autorizacion?: string; referencia?: string; ultimos4?: string } | null>(null)
+  // Kioskos de cobro manual (K003/K004, ver `services/cobroManual.ts`): sin
+  // datáfono; el operador elige efectivo/SINPE/tarjeta en `CobroManualModal`
+  // y esos datos se guardan acá hasta armar `nuevaVenta`.
+  const [cobroManualAbierto, setCobroManualAbierto] = useState(false)
+  const datosCobroManualRef = useRef<DatosCobroManual | null>(null)
 
   const mesaCompartida = useMesaStore((s) => s.compartida)
   const mesaId = useMesaStore((s) => s.mesaId)
@@ -218,6 +225,17 @@ export default function PaymentScreen({
     setResultadoDatafono(resultado)
   }
 
+  /**
+   * Confirmación del cobro manual (K003/K004): no hay datáfono ni pop-up de
+   * resultado, así que el pago se da por aprobado de inmediato y sigue el
+   * mismo flujo (factura, tickets, Codisa) que una transacción aprobada.
+   */
+  const handleConfirmarCobroManual = (datos: DatosCobroManual) => {
+    datosCobroManualRef.current = datos
+    setCobroManualAbierto(false)
+    setEstado('aprobado')
+  }
+
   /** "Intentar de nuevo" del pop-up de datáfono: reenvía la misma transacción SALE. */
   const handleReintentarDatafono = () => {
     setResultadoDatafono(null)
@@ -257,6 +275,7 @@ export default function PaymentScreen({
       datosDatafonoAprobadoRef.current = {
         autorizacion: resultadoDatafono?.authorizationNumber,
         referencia: resultadoDatafono?.referenceNumber,
+        ultimos4: ultimosCuatroDigitos(resultadoDatafono?.maskedCardNumber),
       }
     }
     setResultadoDatafono(null)
@@ -366,6 +385,14 @@ export default function PaymentScreen({
       claveFactura: tipoPago === 'factura' && facturaResultado?.ok ? facturaResultado.clave : undefined,
       autorizacionDatafono: datosDatafonoAprobadoRef.current?.autorizacion,
       referenciaDatafono: datosDatafonoAprobadoRef.current?.referencia,
+      // Método de pago: con datáfono (K001/K002) siempre tarjeta; en cobro
+      // manual (K003/K004) lo elegido en `CobroManualModal`.
+      metodoPago: ES_CAJA_COBRO_MANUAL ? (datosCobroManualRef.current?.metodoPago ?? 'efectivo') : 'tarjeta',
+      telefonoSinpe: datosCobroManualRef.current?.telefonoSinpe,
+      tarjetaUltimos4: ES_CAJA_COBRO_MANUAL
+        ? datosCobroManualRef.current?.tarjetaUltimos4
+        : datosDatafonoAprobadoRef.current?.ultimos4,
+      cobroManual: ES_CAJA_COBRO_MANUAL || undefined,
       status: 'ACTIVE',
     }
 
@@ -863,7 +890,7 @@ export default function PaymentScreen({
                     onClick={() => setTipoPago('simple')}
                     className="flex-1 rounded-2xl bg-wood-900 px-6 py-3 text-base font-bold text-white shadow-md shadow-black/10 transition-transform active:scale-95 sm:max-w-xs"
                   >
-                    {t('payment.payWithoutFactura')}
+                    {ES_CAJA_COBRO_MANUAL ? t('payment.payWithoutFacturaManual') : t('payment.payWithoutFactura')}
                   </button>
                   <button
                     type="button"
@@ -879,10 +906,10 @@ export default function PaymentScreen({
                 <div className="flex w-full max-w-sm flex-col items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleCobrar}
+                    onClick={ES_CAJA_COBRO_MANUAL ? () => setCobroManualAbierto(true) : handleCobrar}
                     className="w-full rounded-2xl bg-brand-red px-16 py-4 text-xl font-bold text-white shadow-2xl shadow-black/20 transition-transform active:scale-95"
                   >
-                    {t('payment.payWithCardReader')}
+                    {ES_CAJA_COBRO_MANUAL ? t('payment.cobroManual') : t('payment.payWithCardReader')}
                   </button>
                   <button
                     type="button"
@@ -910,10 +937,10 @@ export default function PaymentScreen({
                   </div>
                   <button
                     type="button"
-                    onClick={handleCobrar}
+                    onClick={ES_CAJA_COBRO_MANUAL ? () => setCobroManualAbierto(true) : handleCobrar}
                     className="w-full rounded-2xl bg-brand-red px-16 py-4 text-xl font-bold text-white shadow-2xl shadow-black/20 transition-transform active:scale-95"
                   >
-                    {t('payment.payWithCardReader')}
+                    {ES_CAJA_COBRO_MANUAL ? t('payment.cobroManual') : t('payment.payWithCardReader')}
                   </button>
                 </div>
               )}
@@ -1063,6 +1090,14 @@ export default function PaymentScreen({
       {/* Popup del datáfono (BAC Transaction Manager): aprobada/denegada/inválida/
           error de sistema/rechazo genérico/error de comunicación. Se superpone
           a cualquier otra pantalla mientras `estado === 'procesando'`. */}
+      {cobroManualAbierto && (
+        <CobroManualModal
+          total={total}
+          onConfirmar={handleConfirmarCobroManual}
+          onCancelar={() => setCobroManualAbierto(false)}
+        />
+      )}
+
       {resultadoDatafono && (
         <DatafonoPopup
           resultado={resultadoDatafono}

@@ -11,6 +11,7 @@ import type {
   ResultadoOrdenCodisa,
   ValidacionWsDf,
   WsDfPayload,
+  WsDfPedido,
 } from '../types/wsdf'
 
 /**
@@ -290,6 +291,29 @@ function dividirNombreCompleto(nombreCompleto: string): { nombre: string; apelli
  * string (nunca `undefined`/`null`) — ver `formatMontoCodisa`/
  * `formatFechaCodisa`/`limpiarTexto` arriba.
  */
+/** Código de Codisa de cada método de pago. */
+export const CODIGO_METODO_PAGO_CODISA = { efectivo: 'EF', tarjeta: 'TA', sinpe: 'SM' } as const
+
+/**
+ * `metodo_pago`, `no_autoriza` y `no_cuenta` del pedido a Codisa según cómo
+ * se cobró la orden (órdenes sin `metodoPago` = tarjeta con datáfono):
+ * - Efectivo: `EF`, autorización "0", cuenta "0".
+ * - Tarjeta: `TA`; autorización = la del TM del BAC (K001/K002) o "0" si no
+ *   hay (cobro manual); cuenta = últimos 4 dígitos, o "0" si no se conocen.
+ * - SINPE Móvil: `SM`, autorización "0", cuenta = celular desde el que se pagó.
+ */
+export function datosPagoCodisa(venta: Venta): Pick<WsDfPedido, 'metodo_pago' | 'no_autoriza' | 'no_cuenta'> {
+  const metodo = venta.metodoPago ?? 'tarjeta'
+  const metodo_pago = CODIGO_METODO_PAGO_CODISA[metodo]
+  if (metodo === 'efectivo') return { metodo_pago, no_autoriza: '0', no_cuenta: '0' }
+  if (metodo === 'sinpe') return { metodo_pago, no_autoriza: '0', no_cuenta: limpiarTexto(venta.telefonoSinpe) || '0' }
+  return {
+    metodo_pago,
+    no_autoriza: limpiarTexto(venta.autorizacionDatafono) || '0',
+    no_cuenta: limpiarTexto(venta.tarjetaUltimos4) || '0',
+  }
+}
+
 export function construirPedidoWsDf(venta: Venta): WsDfPayload {
   const conFactura = venta.tipoPago === 'factura' && !!venta.cliente
   const cliente = conFactura ? venta.cliente : undefined
@@ -332,6 +356,7 @@ export function construirPedidoWsDf(venta: Venta): WsDfPayload {
   // paso, `id_cliente` llegaría con guiones para esas dos fuentes y sin
   // guiones para Codisa, una inconsistencia de formato entre fuentes (ver
   // hallazgo de auditoría).
+  const pago = datosPagoCodisa(venta)
   const idCliente = cliente?.cedula ? limpiarCedula(cliente.cedula) : WSDF_CONFIG.idClienteAnonimo
 
   return {
@@ -355,12 +380,10 @@ export function construirPedidoWsDf(venta: Venta): WsDfPayload {
       total_envio: null,
       total_neto: formatMontoCodisa(venta.total),
       observaciones: '',
-      // Número de autorización del BAC (ver `Venta.autorizacionDatafono` en
-      // types/order.ts, capturado en `PaymentScreen.tsx` justo después de la
-      // transacción SALE aprobada) — vacío si por algún motivo no está
-      // disponible (ver `limpiarTexto` arriba).
-      no_autoriza: limpiarTexto(venta.autorizacionDatafono),
-      no_cuenta: '',
+      // Método de pago (EF/TA/SM) y datos asociados, ver `datosPagoCodisa`.
+      metodo_pago: pago.metodo_pago,
+      no_autoriza: pago.no_autoriza,
+      no_cuenta: pago.no_cuenta,
       fe: conFactura ? '1' : '0',
       // Pedido siempre consumido en el kiosko (no hay reparto a domicilio en
       // este flujo); se mantiene 'S' independientemente del ejemplo genérico
@@ -401,6 +424,10 @@ export function validarPedidoWsDf(payload: WsDfPayload): ValidacionWsDf {
 
   if (!pedido.id_cliente) {
     errores.push('"id_cliente" no puede estar vacío.')
+  }
+
+  if (!['EF', 'TA', 'SM'].includes(pedido.metodo_pago)) {
+    errores.push(`"metodo_pago" (${String(pedido.metodo_pago)}) debe ser EF, TA o SM.`)
   }
 
   if (idPedidoYaEnviado(pedido.id)) {

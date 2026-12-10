@@ -34,12 +34,16 @@ import { enviarAOtroKiosko } from './kioskoTransport'
 
 const STORAGE_KEY = 'kiosko:catalogOverrides'
 
-/** Kiosko Master del catálogo: sólo sus cambios de precio/disponibilidad se sincronizan hacia el otro kiosko. */
-const CAJA_MASTER = 'K001'
+/**
+ * Kioskos Master del catálogo, uno por pareja (K001↔K002 y K003↔K004, ver
+ * `PAREJA_KIOSKO` en `services/kioskoSyncConfig.ts`): sólo sus cambios de
+ * precio/disponibilidad se sincronizan hacia su pareja.
+ */
+const CAJAS_MASTER = ['K001', 'K003']
 
-/** `true` si ESTE kiosko es el Master del catálogo (ver comentario arriba). */
+/** `true` si ESTE kiosko es el Master del catálogo de su pareja (ver comentario arriba). */
 function esKioskoMaster(): boolean {
-  return CAJA_ID === CAJA_MASTER
+  return CAJAS_MASTER.includes(CAJA_ID)
 }
 
 /**

@@ -105,6 +105,10 @@ function apiKeyPropia(): string {
   const claves: Record<string, string | undefined> = {
     K001: import.meta.env.VITE_AWS_VENTAS_API_KEY_K001,
     K002: import.meta.env.VITE_AWS_VENTAS_API_KEY_K002,
+    // K003/K004 usan la misma llave que los primeros kioskos: la propia si se
+    // define (`_K003`/`_K004`), si no la de K001 o, en su defecto, la de K002.
+    K003: import.meta.env.VITE_AWS_VENTAS_API_KEY_K003 || import.meta.env.VITE_AWS_VENTAS_API_KEY_K001 || import.meta.env.VITE_AWS_VENTAS_API_KEY_K002,
+    K004: import.meta.env.VITE_AWS_VENTAS_API_KEY_K004 || import.meta.env.VITE_AWS_VENTAS_API_KEY_K001 || import.meta.env.VITE_AWS_VENTAS_API_KEY_K002,
   }
   return claves[CAJA_ID] ?? ''
 }

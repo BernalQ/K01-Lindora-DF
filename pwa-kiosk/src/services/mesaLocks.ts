@@ -1,8 +1,7 @@
 import { CAJA_ID } from './consecutivo'
 import type { MensajeMesaSync } from './mesaSync'
 import { registrarEventoSync } from './kioskoSyncLogs'
-import { enviarAOtroKiosko } from './kioskoTransport'
-import { useSyncStatusStore } from '../store/syncStatusStore'
+import { enviarATodosLosKioskos } from './kioskoTransport'
 
 /**
  * Bloqueo temporal de identificadores de mesa (razas de ganado), SINCRONIZADO
@@ -182,7 +181,11 @@ function limpiarVencidos(bloqueos: MapaBloqueos, opts: { emitirAuto: boolean }):
  * kiosko tenga éxito).
  */
 function enviarMensajeMesaSync(mensaje: MensajeMesaSync): void {
-  void enviarAOtroKiosko('mesaSync', mensaje)
+  // A TODOS los demás kioskos (las mesas ocupadas deben verse en los 4).
+  // El snapshot periódico se manda con un solo intento y sin apilarse hacia
+  // un kiosko caído; lock/unlock reintentan (3 veces) como siempre.
+  const esSnapshot = mensaje.action === 'mesaSnapshot'
+  void enviarATodosLosKioskos('mesaSync', mensaje, esSnapshot ? { reintentos: 1, omitirSiEnCurso: true } : {})
 }
 
 /**
@@ -362,6 +365,10 @@ export function obtenerSnapshotMesas(): Record<string, { orderId?: string; sourc
   const bloqueos = limpiarVencidos(leerBloqueos(), { emitirAuto: false })
   const snapshot: Record<string, { orderId?: string; source: string }> = {}
   for (const [mesaId, registro] of Object.entries(bloqueos)) {
+    // Sólo las mesas que ESTE kiosko originó: con varios kioskos, cada uno es
+    // la autoridad de lo suyo (un snapshot que repitiera bloqueos ajenos podría
+    // "resucitar" una mesa que su origen ya liberó).
+    if (registro.source !== CAJA_ID) continue
     snapshot[mesaId] = { orderId: registro.orderId, source: registro.source }
   }
   return snapshot
@@ -397,7 +404,10 @@ const conflictosRegistrados = new Set<string>()
  *   es la autoridad de lo que él ocupa (por ejemplo, una reserva en curso
  *   que el otro kiosko aún no conoce).
  */
-export function reconciliarBloqueosRemotos(tables: Record<string, { orderId?: string; source: string }>): void {
+export function reconciliarBloqueosRemotos(
+  tables: Record<string, { orderId?: string; source: string }>,
+  emisor?: string,
+): void {
   const ahora = Date.now()
   const bloqueos = limpiarVencidos(leerBloqueos(), { emitirAuto: false })
   let cambio = false
@@ -405,6 +415,16 @@ export function reconciliarBloqueosRemotos(tables: Record<string, { orderId?: st
   for (const [mesaId, remoto] of Object.entries(tables)) {
     if (!mesaId || remoto.source === CAJA_ID) continue // lo propio no se reconcilia
     const local = bloqueos[mesaId]
+    if (local && local.source !== CAJA_ID && local.source !== remoto.source) {
+      // Otro kiosko distinto ya figura como dueño de esta mesa: se conserva el
+      // primero (se deja constancia una sola vez, ver `conflictosRegistrados`).
+      const claveOtro = `${mesaId}|${local.source}|${remoto.source}`
+      if (!conflictosRegistrados.has(claveOtro)) {
+        conflictosRegistrados.add(claveOtro)
+        registrarEventoSync('Conflicto de mesa', { mesaId, dueno: local.source, remoto: remoto.source })
+      }
+      continue
+    }
     if (local && local.source === CAJA_ID) {
       // Ambos kioskos reclaman la misma mesa (la eligieron casi a la vez, antes
       // de que llegara la reserva del otro). Este kiosko conserva la suya; se
@@ -424,7 +444,9 @@ export function reconciliarBloqueosRemotos(tables: Record<string, { orderId?: st
   }
 
   for (const [mesaId, local] of Object.entries(bloqueos)) {
-    if (local.source === CAJA_ID || mesaId in tables) continue
+    // Sólo se liberan los bloqueos que tienen su ORIGEN en el emisor del
+    // snapshot (con varios kioskos, los de otros orígenes no le corresponden).
+    if (!emisor || local.source !== emisor || mesaId in tables) continue
     if (ahora - local.bloqueadoEn < GRACIA_RECONCILIACION_MS) continue
     delete bloqueos[mesaId]
     registrarEventoSync('Mesa liberada', { mesaId, orderId: local.orderId, source: local.source, via: 'reconciliación' })
@@ -441,14 +463,12 @@ export function reconciliarBloqueosRemotos(tables: Record<string, { orderId?: st
 const INTERVALO_SNAPSHOT_MESAS_MS = 15_000
 
 /**
- * Envía al otro kiosko el estado completo de mesas ocupadas (`mesaSnapshot`).
- * Sólo si el otro kiosko figura disponible: si está caído, el chequeo de salud
- * lo detecta y, al volver, la resincronización (`syncConfig`) más el
- * siguiente snapshot lo ponen al día.
+ * Envía a los demás kioskos las mesas que ESTE kiosko tiene ocupadas
+ * (`mesaSnapshot`). Un kiosko caído simplemente no lo recibe; al volver, el
+ * siguiente snapshot (cada 15 s) lo pone al día.
  */
 export function enviarSnapshotMesas(): void {
-  if (!useSyncStatusStore.getState().remotoDisponible) return
-  enviarMensajeMesaSync({ action: 'mesaSnapshot', tables: obtenerSnapshotMesas() })
+  enviarMensajeMesaSync({ action: 'mesaSnapshot', from: CAJA_ID, tables: obtenerSnapshotMesas() })
 }
 
 setInterval(enviarSnapshotMesas, INTERVALO_SNAPSHOT_MESAS_MS)

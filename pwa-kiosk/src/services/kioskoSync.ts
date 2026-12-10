@@ -4,6 +4,7 @@ import { obtenerOverrides, aplicarPrecioRemoto, aplicarDisponibilidadRemota } fr
 import { obtenerConfigVersion, fijarConfigVersion } from './configVersion'
 import { obtenerSnapshotMesas, reconciliarBloqueosRemotos } from './mesaLocks'
 import { registrarEventoSync } from './kioskoSyncLogs'
+import { CAJA_ID } from './consecutivo'
 
 /**
  * Resincronización automática entre kioskos (requerimiento
@@ -41,7 +42,9 @@ export interface MensajeSyncConfigResponse {
   prices: Record<string, number>
   /** `Product.id` -> disponible (polaridad de red: `true` = disponible; ver `aplicarDisponibilidadRemota`). */
   availability: Record<string, boolean>
-  /** `tableId` -> ocupación vigente (ver `services/mesaLocks.ts` -> `obtenerSnapshotMesas`). */
+  /** `CAJA_ID` de quien responde: `tables` son sólo las mesas que ÉL originó (ver `obtenerSnapshotMesas`). */
+  from?: string
+  /** `tableId` -> ocupación vigente originada por `from` (ver `services/mesaLocks.ts` -> `obtenerSnapshotMesas`). */
   tables: Record<string, { orderId?: string; source: string }>
 }
 
@@ -60,6 +63,7 @@ export function construirRespuestaSyncConfig(): MensajeSyncConfigResponse {
     configVersion: obtenerConfigVersion(),
     prices: { ...precios },
     availability,
+    from: CAJA_ID,
     tables: obtenerSnapshotMesas(),
   }
 }
@@ -94,7 +98,7 @@ export function aplicarRespuestaSyncConfig(respuesta: MensajeSyncConfigResponse)
   // Las mesas se reconcilian SIEMPRE (no dependen de `configVersion`, que sólo
   // sube con cambios de precio/agotado): así un `lockTable`/`unlockTable`
   // perdido mientras el otro kiosko estuvo caído se corrige al reconectar.
-  reconciliarBloqueosRemotos(respuesta.tables)
+  reconciliarBloqueosRemotos(respuesta.tables, respuesta.from)
 
   if (respuesta.configVersion <= obtenerConfigVersion()) {
     registrarEventoSync('Sincronización completada', { aplicado: false, configVersion: respuesta.configVersion })

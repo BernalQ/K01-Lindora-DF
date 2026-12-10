@@ -1,8 +1,9 @@
 import { GUARNICIONES, PRODUCTS, opcionParaMostrar } from '../data/catalog'
 import { CAJA_ID } from './consecutivo'
 import { estaCancelada } from './offlineQueue'
+import { esCajaCobroManual } from './cobroManual'
 import type { CategoryId } from '../types/catalog'
-import type { OrderItem, Venta } from '../types/order'
+import type { MetodoPago, OrderItem, Venta } from '../types/order'
 import type { ResultadoDatafono } from '../types/datafono'
 
 export type PrinterId = 'carniceria' | 'restaurante' | 'cliente'
@@ -852,6 +853,8 @@ export function ticketCierreCaja(todasLasOrdenes: Venta[]): TicketLine[] {
   const ordenes = todasLasOrdenes.filter((venta) => !estaCancelada(venta))
   const ahora = new Date()
   const caja = ordenes[0]?.caja ?? CAJA_ID
+  // Kioskos de cobro manual (K003/K004, sin datáfono): el cierre se agrupa por método de pago.
+  if (esCajaCobroManual(caja)) return ticketCierreCajaManual(ordenes, caja, ahora)
   const lineas: TicketLine[] = [
     'Cierre de datáfono - Carnes Don Fernando',
     `Kiosko ${caja}`,
@@ -872,6 +875,49 @@ export function ticketCierreCaja(todasLasOrdenes: Venta[]): TicketLine[] {
 
   lineas.push(SEPARADOR)
   lineas.push(`Monto total del día: ${formatMontoFactura(total)}`)
+  return lineas
+}
+
+/** Secciones del cierre de caja de los kioskos de cobro manual, en el orden en que se imprimen. */
+const SECCIONES_CIERRE_MANUAL: { metodo: MetodoPago; titulo: string }[] = [
+  { metodo: 'efectivo', titulo: 'PAGOS EN EFECTIVO' },
+  { metodo: 'tarjeta', titulo: 'PAGOS EN TARJETA' },
+  { metodo: 'sinpe', titulo: 'PAGOS EN SINPE' },
+]
+
+/**
+ * Cierre de caja de los kioskos de COBRO MANUAL (K003/K004, ver
+ * `services/cobroManual.ts`): no hay cierre de lote del datáfono, así que el
+ * tiquete lista las órdenes del día agrupadas por método de pago —
+ * "PAGOS EN EFECTIVO", "PAGOS EN TARJETA" y "PAGOS EN SINPE" — cada una con
+ * su subtotal (con los últimos 4 dígitos de la tarjeta o el celular del
+ * SINPE bajo cada orden), y al final el monto total del día. Una orden sin
+ * `metodoPago` cuenta como tarjeta (igual criterio que `datosPagoCodisa`).
+ */
+function ticketCierreCajaManual(ordenes: Venta[], caja: string, ahora: Date): TicketLine[] {
+  const lineas: TicketLine[] = ['Cierre de caja - Carnes Don Fernando', `Kiosko ${caja}`, formatFechaHoraAmPm(ahora, true), '']
+
+  let totalDia = 0
+  for (const { metodo, titulo } of SECCIONES_CIERRE_MANUAL) {
+    const deEsteMetodo = ordenes.filter((venta) => (venta.metodoPago ?? 'tarjeta') === metodo)
+    lineas.push({ text: titulo, bold: true })
+    if (deEsteMetodo.length === 0) lineas.push('Sin órdenes')
+
+    let subtotal = 0
+    for (const venta of deEsteMetodo) {
+      subtotal += venta.total
+      const hora = new Date(venta.fechaHora).toLocaleTimeString('es-CR', { hour: '2-digit', minute: '2-digit', hour12: false })
+      lineas.push(...lineaOrdenCierre(venta.id, hora, formatMontoFactura(venta.total)))
+      if (metodo === 'tarjeta' && venta.tarjetaUltimos4) lineas.push(`  Tarjeta ****${venta.tarjetaUltimos4}`)
+      if (metodo === 'sinpe' && venta.telefonoSinpe) lineas.push(`  SINPE ${venta.telefonoSinpe}`)
+    }
+    lineas.push(`Subtotal: ${formatMontoFactura(subtotal)}`)
+    lineas.push('')
+    totalDia += subtotal
+  }
+
+  lineas.push(SEPARADOR)
+  lineas.push(`Monto total del día: ${formatMontoFactura(totalDia)}`)
   return lineas
 }
 

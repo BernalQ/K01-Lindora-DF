@@ -1,4 +1,4 @@
-import { KIOSKO_SYNC_PORT, ipOtroKiosko } from './kioskoSyncConfig'
+import { KIOSKO_SYNC_PORT, ipOtroKiosko, ipsOtrosKioskos } from './kioskoSyncConfig'
 import { registrarEventoSync } from './kioskoSyncLogs'
 import { useSyncStatusStore } from '../store/syncStatusStore'
 
@@ -160,6 +160,59 @@ export async function enviarAOtroKiosko(tipo: string, mensaje: unknown): Promise
     if (!res.ok) throw new Error(`Error HTTP ${res.status}`)
   })
   marcarConexion(exito)
+}
+
+/** Peticiones de mesas en vuelo por IP destino: evita apilar envíos hacia un kiosko caído (ver `enviarATodosLosKioskos`). */
+const envioATodosEnCurso = new Set<string>()
+
+/**
+ * Envía un mensaje a TODOS los demás kioskos (no sólo a la pareja): lo usa
+ * la sincronización de mesas, que debe llegar a los 4 kioskos. Cada destino
+ * se intenta por separado (los fallos de uno no afectan a los otros) con
+ * `reintentos` intentos. No toca `remotoDisponible`: ese indicador y la
+ * resincronización completa siguen siendo sólo de la pareja (ver
+ * `enviarAOtroKiosko`); aquí un destino caído se corrige solo con el
+ * siguiente snapshot de mesas (`services/mesaLocks.ts`). Con
+ * `omitirSiEnCurso` no se manda a un destino cuyo envío anterior de este
+ * mismo tipo sigue en vuelo (útil para el snapshot periódico).
+ */
+export async function enviarATodosLosKioskos(
+  tipo: string,
+  mensaje: unknown,
+  opciones: { reintentos?: number; omitirSiEnCurso?: boolean } = {},
+): Promise<void> {
+  const { reintentos = MAX_INTENTOS, omitirSiEnCurso = false } = opciones
+  await Promise.all(
+    ipsOtrosKioskos().map(async (ip) => {
+      const clave = `${tipo}|${ip}`
+      if (omitirSiEnCurso && envioATodosEnCurso.has(clave)) return
+      if (omitirSiEnCurso) envioATodosEnCurso.add(clave)
+      try {
+        for (let intento = 1; intento <= reintentos; intento++) {
+          try {
+            const res = await conTimeout((signal) =>
+              fetch(`http://${ip}:${KIOSKO_SYNC_PORT}/kiosko-sync/incoming`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tipo, mensaje }),
+                signal,
+              }),
+            )
+            if (!res.ok) throw new Error(`Error HTTP ${res.status}`)
+            return
+          } catch (err) {
+            if (intento === reintentos) {
+              console.log(`[kioskoTransport] No se pudo enviar "${tipo}" a ${ip} tras ${reintentos} intento(s):`, err)
+            } else {
+              await esperar(ESPERA_ENTRE_INTENTOS_MS)
+            }
+          }
+        }
+      } finally {
+        if (omitirSiEnCurso) envioATodosEnCurso.delete(clave)
+      }
+    }),
+  )
 }
 
 /**

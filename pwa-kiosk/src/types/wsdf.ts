@@ -57,11 +57,19 @@ export interface WsDfPedido {
    * Número de autorización devuelto por el Transaction Manager del BAC en la
    * transacción SALE aprobada de esta venta (ver `Venta.autorizacionDatafono`
    * en `types/order.ts`) — se envía como string (no todos los procesadores
-   * devuelven sólo dígitos) y vacío cuando no hay datáfono involucrado (ej.
-   * reintento desde una venta antigua sin ese dato capturado).
+   * devuelven sólo dígitos). Con tarjeta de K001/K002 es el del TM; en
+   * cualquier otro caso (efectivo, SINPE, tarjeta de cobro manual) es "0".
    */
   no_autoriza: string
-  /** Campo documentado por Codisa en el ejemplo de pedido; sin uso definido todavía en este kiosko, se envía vacío por defecto. */
+  /**
+   * Método de pago: "EF" efectivo, "TA" tarjeta, "SM" SINPE Móvil. K001/K002
+   * siempre "TA" (cobran con el datáfono BAC).
+   */
+  metodo_pago: 'EF' | 'TA' | 'SM'
+  /**
+   * Efectivo: "0". SINPE Móvil: el celular desde el que se hizo. Tarjeta:
+   * últimos 4 dígitos ("0" si no se conocen).
+   */
   no_cuenta: string
   /** "1" = venta con factura electrónica, "0" = venta simple (sin factura). */
   fe: '0' | '1'

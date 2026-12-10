@@ -27,21 +27,51 @@ import { CAJA_ID } from './consecutivo'
 const IP_KIOSKOS: Record<string, string> = {
   K001: '10.0.5.250',
   K002: '10.0.5.251',
+  K003: '10.0.5.97',
+  K004: '10.0.5.94',
 }
 
-/** Puerto donde escucha el servidor de sincronización entre kioskos, en AMBAS máquinas. */
+/**
+ * Pareja de cada kiosko: con quién comparte el CATÁLOGO (precios/agotados,
+ * donde sólo el Master de la pareja emite cambios — ver `esKioskoMaster` en
+ * `services/catalogOverrides.ts`) y la resincronización completa
+ * (`syncConfig`). Las MESAS ocupadas, en cambio, se sincronizan entre TODOS
+ * los kioskos (ver `ipsOtrosKioskos`).
+ */
+const PAREJA_KIOSKO: Record<string, string> = {
+  K001: 'K002',
+  K002: 'K001',
+  K003: 'K004',
+  K004: 'K003',
+}
+
+/** Puerto donde escucha el servidor de sincronización entre kioskos, en TODAS las máquinas. */
 export const KIOSKO_SYNC_PORT = 3005
 
 /**
- * IP del OTRO kiosko (hardcodeada, ver `IP_KIOSKOS` arriba): si `CAJA_ID` es
- * K001 devuelve la IP de K002 (10.0.5.251) y viceversa (10.0.5.250). Con sólo
- * 2 kioskos conocidos hoy, "el otro" es simplemente el que no es `CAJA_ID` —
- * si en el futuro se agregan más terminales, esto debería migrar a una tabla
- * de rutas explícita en vez de "el que no soy yo".
+ * IP de la PAREJA de este kiosko (ver `PAREJA_KIOSKO`): K001↔K002 y
+ * K003↔K004. Es el destino del catálogo, de la resincronización y del
+ * chequeo de salud que alimenta el indicador "Sincronizado/No Sync" del
+ * Admin. Devuelve `''` si `CAJA_ID` no está en la tabla.
  */
 export function ipOtroKiosko(): string {
-  const otraCaja = Object.keys(IP_KIOSKOS).find((caja) => caja !== CAJA_ID)
-  return otraCaja ? IP_KIOSKOS[otraCaja] : ''
+  const pareja = PAREJA_KIOSKO[CAJA_ID]
+  return pareja ? (IP_KIOSKOS[pareja] ?? '') : ''
+}
+
+/** `CAJA_ID` de la pareja de este kiosko (o `''` si no está en la tabla). */
+export function cajaPareja(): string {
+  return PAREJA_KIOSKO[CAJA_ID] ?? ''
+}
+
+/**
+ * IPs de TODOS los demás kioskos (no sólo la pareja): destino de la
+ * sincronización de mesas ocupadas, que debe llegar a los 4 kioskos.
+ */
+export function ipsOtrosKioskos(): string[] {
+  return Object.entries(IP_KIOSKOS)
+    .filter(([caja]) => caja !== CAJA_ID)
+    .map(([, ip]) => ip)
 }
 
 /**

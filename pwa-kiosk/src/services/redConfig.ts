@@ -52,13 +52,20 @@ import { CAJA_ID } from './consecutivo'
 const IP_IMPRESORA_CLIENTE_POR_CAJA: Record<string, string> = {
   K001: '10.0.5.247',
   K002: '10.0.5.246',
+  // K003 y K004: IP de la impresora del cliente PENDIENTE de definir. Se deja
+  // vacía a propósito (no se cae a la de K001): hasta completarla, imprimir
+  // el comprobante del cliente falla con el aviso habitual en vez de salir
+  // por la impresora de otro kiosko.
+  K003: '',
+  K004: '',
 }
 
 export const RED_CONFIG = {
   impresoras: {
     /** impresora_cliente ("Cliente K001"/"Cliente K002" según el kiosko, ver IP_IMPRESORA_CLIENTE_POR_CAJA arriba) */
     cliente:
-      import.meta.env.VITE_IP_IMPRESORA_CLIENTE || IP_IMPRESORA_CLIENTE_POR_CAJA[CAJA_ID] || '10.0.5.247',
+      import.meta.env.VITE_IP_IMPRESORA_CLIENTE ||
+      (CAJA_ID in IP_IMPRESORA_CLIENTE_POR_CAJA ? IP_IMPRESORA_CLIENTE_POR_CAJA[CAJA_ID] : '10.0.5.247'),
     /** impresora_carniceria (compartida entre K001 y K002) */
     carniceria: import.meta.env.VITE_IP_IMPRESORA_CARNICERIA || '10.0.5.248',
     /** impresora_parrilla (id interno `restaurante`, ver NOMBRES_IMPRESORA en tickets.ts; compartida entre K001 y K002) */

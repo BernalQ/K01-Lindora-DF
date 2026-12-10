@@ -24,6 +24,9 @@ interface ImportMetaEnv {
   readonly VITE_AWS_VENTAS_API_KEY_K001?: string
   /** Igual que la anterior, pero para el kiosko K002. */
   readonly VITE_AWS_VENTAS_API_KEY_K002?: string
+  /** K003/K004 usan la de K001/K002 si no se definen estas. */
+  readonly VITE_AWS_VENTAS_API_KEY_K003?: string
+  readonly VITE_AWS_VENTAS_API_KEY_K004?: string
   /** URL del endpoint AWS de cancelaciones (opcional; si no se define se usa el mismo endpoint de ventas, ver `AWS_VENTAS_CONFIG` en `services/awsVentas.ts`). */
   readonly VITE_AWS_CANCELACION_URL?: string
 }

@@ -21,6 +21,8 @@ import {
 } from '../../services/tickets'
 import { DATAFONO_CONFIG, enviarTransaccionDatafono } from '../../services/datafono'
 import { CAJA_ID, STORAGE_KEY_CAJA_ID } from '../../services/consecutivo'
+import { cajaPareja } from '../../services/kioskoSyncConfig'
+import { ES_CAJA_COBRO_MANUAL } from '../../services/cobroManual'
 import { verificarConexionRemota } from '../../services/kioskoTransport'
 import { useSyncStatusStore } from '../../store/syncStatusStore'
 import {
@@ -718,7 +720,10 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
   // `types/datafono.ts`). Si por lo que sea una venta no tiene esos campos
   // (ej. registro antiguo), no se ofrece la acción en vez de mandar un VOID
   // sin los datos que el TM necesita.
-  const tieneDatosVoid = Boolean(venta.autorizacionDatafono && venta.referenciaDatafono)
+  // Órdenes de COBRO MANUAL (K003/K004, sin datáfono): no hay autorización/
+  // referencia ni VOID al TM; se anulan sólo en el sistema (ver `cancelarOrden`).
+  const esCobroManual = venta.cobroManual === true
+  const tieneDatosVoid = esCobroManual || Boolean(venta.autorizacionDatafono && venta.referenciaDatafono)
   // Sólo órdenes del día: el cierre de lote del datáfono ya incluye las de
   // días anteriores y el TM no puede anularlas (y antes de existir el
   // histórico esta pantalla sólo mostraba las de hoy).
@@ -742,7 +747,7 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
    */
   const cancelarOrden = async () => {
     setMostrarConfirmacionCancelar(false)
-    if (!venta.autorizacionDatafono || !venta.referenciaDatafono) return
+    if (!tieneDatosVoid) return
     if (cancelada || voidEnCurso.current) return
     voidEnCurso.current = true
 
@@ -758,12 +763,15 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
 
       setEnviandoVoid(true)
       setResultadoVoid(null)
-      const resultado = await enviarTransaccionDatafono({
-        transactionType: 'VOID',
-        terminalId: DATAFONO_CONFIG.terminalId,
-        authorizationNumber: venta.autorizacionDatafono,
-        referenceNumber: venta.referenciaDatafono,
-      })
+      // Cobro manual: no hay TM al que anular, se da por aprobada la anulación.
+      const resultado: ResultadoDatafono = esCobroManual
+        ? { categoria: 'aprobada', mensaje: '', permiteReintentar: false, responseCode: '00' }
+        : await enviarTransaccionDatafono({
+            transactionType: 'VOID',
+            terminalId: DATAFONO_CONFIG.terminalId,
+            authorizationNumber: venta.autorizacionDatafono ?? '',
+            referenceNumber: venta.referenciaDatafono ?? '',
+          })
       setEnviandoVoid(false)
       setResultadoVoid(resultado)
 
@@ -779,8 +787,8 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
             orderId: venta.id,
             status: 'CANCELLED',
             cancelledAt,
-            authorizationNumber: resultado.authorizationNumber ?? venta.autorizacionDatafono,
-            referenceNumber: resultado.referenceNumber ?? venta.referenciaDatafono,
+            authorizationNumber: resultado.authorizationNumber ?? venta.autorizacionDatafono ?? '0',
+            referenceNumber: resultado.referenceNumber ?? venta.referenciaDatafono ?? '0',
           })
           // Anula también el pedido en Codisa (`No_Transa_Mov` guardado al
           // venderla). En segundo plano: no retrasa el comprobante; si falla
@@ -833,6 +841,13 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
             : anulacionCodisaPendiente(venta.id)
               ? t('admin.codisaAnulacionPendiente')
               : t('admin.codisaAnulacionEnviando')}
+        </p>
+      )}
+      {venta.metodoPago && (
+        <p className="mb-4 text-sm text-wood-700">
+          <span className="font-bold">{t('admin.ordenesMetodoPago')}:</span> {t(`admin.metodoPago.${venta.metodoPago}`)}
+          {venta.metodoPago === 'sinpe' && venta.telefonoSinpe && ` · ${venta.telefonoSinpe}`}
+          {venta.metodoPago === 'tarjeta' && venta.tarjetaUltimos4 && ` · ****${venta.tarjetaUltimos4}`}
         </p>
       )}
       {(venta.autorizacionDatafono || venta.referenciaDatafono) && (
@@ -916,10 +931,12 @@ function DetalleOrden({ venta, onCancelada }: { venta: Venta; onCancelada: (v: V
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl bg-white p-6 text-center shadow-2xl">
             <h2 className="text-xl font-bold text-wood-900">{t('admin.ordenesCancelarTitulo')}</h2>
             <p className="text-base text-wood-600">
-              {t('admin.ordenesCancelarMensaje', {
-                orden: venta.id,
-                referencia: venta.referenciaDatafono ?? '',
-              })}
+              {esCobroManual
+                ? t('admin.ordenesCancelarMensajeManual', { orden: venta.id })
+                : t('admin.ordenesCancelarMensaje', {
+                    orden: venta.id,
+                    referencia: venta.referenciaDatafono ?? '',
+                  })}
             </p>
             <div className="flex w-full flex-col gap-2 pt-1">
               <button
@@ -1055,7 +1072,8 @@ function PanelCierreCaja() {
    */
   const confirmarCierre = async () => {
     setMostrarConfirmacion(false)
-    await enviarCierreAlDatafono()
+    // Kioskos de cobro manual (K003/K004) no tienen datáfono: no hay cierre de lote.
+    if (!ES_CAJA_COBRO_MANUAL) await enviarCierreAlDatafono()
     await imprimirCierre()
   }
 
@@ -1111,7 +1129,11 @@ function PanelCierreCaja() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl bg-white p-6 text-center shadow-2xl">
             <h2 className="text-xl font-bold text-wood-900">{t('admin.cierreConfirmarTitulo')}</h2>
-            <p className="text-base text-wood-600">{t('admin.cierreConfirmarMensaje', { total: formatCRC(total) })}</p>
+            <p className="text-base text-wood-600">
+              {t(ES_CAJA_COBRO_MANUAL ? 'admin.cierreConfirmarMensajeManual' : 'admin.cierreConfirmarMensaje', {
+                total: formatCRC(total),
+              })}
+            </p>
             <div className="flex w-full flex-col gap-2 pt-1">
               <button
                 type="button"
@@ -1170,6 +1192,8 @@ function PanelCierreCaja() {
 const KIOSKOS_DISPONIBLES: { cajaId: string; numero: string }[] = [
   { cajaId: 'K001', numero: '01' },
   { cajaId: 'K002', numero: '02' },
+  { cajaId: 'K003', numero: '03' },
+  { cajaId: 'K004', numero: '04' },
 ]
 
 /**
@@ -1305,7 +1329,7 @@ function EstadoSincronizacion() {
   const ultimaConexionExitosaEn = useSyncStatusStore((s) => s.ultimaConexionExitosaEn)
   const [verificando, setVerificando] = useState(false)
 
-  const otro = KIOSKOS_DISPONIBLES.find((k) => k.cajaId !== CAJA_ID)
+  const otro = KIOSKOS_DISPONIBLES.find((k) => k.cajaId === cajaPareja())
   const numeroOtro = otro?.numero ?? '—'
   const ultimaConexion = formatUltimaConexionSync(ultimaConexionExitosaEn)
 

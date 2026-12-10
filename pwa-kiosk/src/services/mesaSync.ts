@@ -45,6 +45,8 @@ export interface MensajeUnlockTable {
  */
 export interface MensajeMesaSnapshot {
   action: 'mesaSnapshot'
+  /** `CAJA_ID` del kiosko que envía: `tables` son sólo las mesas que ÉL originó, y el receptor sólo reconcilia lo que corresponde a ese origen. */
+  from: string
   tables: Record<string, { orderId?: string; source: string }>
 }
 
@@ -67,6 +69,6 @@ export function recibirMensajeMesaSync(mensaje: MensajeMesaSync): void {
   } else if (mensaje.action === 'unlockTable') {
     aplicarUnlockRemoto(mensaje.tableId, mensaje.orderId, mensaje.source)
   } else if (mensaje.action === 'mesaSnapshot') {
-    reconciliarBloqueosRemotos(mensaje.tables ?? {})
+    reconciliarBloqueosRemotos(mensaje.tables ?? {}, mensaje.from)
   }
 }
