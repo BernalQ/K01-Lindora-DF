@@ -3,6 +3,10 @@
  * activa el flujo de "mesa compartida" (varias órdenes pagadas por
  * separado bajo un mismo identificador). Se muestran siempre en español,
  * son nombres propios/técnicos y no requieren traducción.
+ *
+ * Se exportan ordenadas alfabéticamente (A→Z) para el selector de
+ * `MesaSetupScreen`; así basta agregar una raza en cualquier posición del
+ * arreglo y el listado seguirá ordenado.
  */
 export const RAZAS_GANADO: string[] = [
   'Angus',
@@ -25,4 +29,4 @@ export const RAZAS_GANADO: string[] = [
   'Chianina',
   'Romagnola',
   'Wagyu',
-]
+].sort((a, b) => a.localeCompare(b, 'es'))
