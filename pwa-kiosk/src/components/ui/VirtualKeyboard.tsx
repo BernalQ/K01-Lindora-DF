@@ -4,7 +4,7 @@ import { useLanguage } from '../../context/useLanguage'
 export type VirtualKeyboardLayout = 'numeric' | 'phone' | 'text' | 'email'
 
 interface VirtualKeyboardProps {
-  /** Tipo de teclado: dígitos solos (cédula), teléfono (dígitos + "+"), texto libre (QWERTY) o texto con atajos de correo ("@"/"."). */
+  /** Tipo de teclado: dígitos solos (cédula), teléfono (dígitos + "+"), texto libre (QWERTY) o texto con atajos de correo ("@"/"_"/"."). */
   layout: VirtualKeyboardLayout
   /** Valor actual del campo que este teclado está editando — componente controlado puro, igual que un `<input>`. */
   value: string
@@ -43,7 +43,7 @@ const FILA_3 = ['z', 'x', 'c', 'v', 'b', 'n', 'm']
  */
 const FILA_SIMBOLOS_1 = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']
 const FILA_SIMBOLOS_2 = ['á', 'é', 'í', 'ó', 'ú', 'ü', '¿', '¡']
-const FILA_SIMBOLOS_3 = ['.', ',', '-', "'", '#']
+const FILA_SIMBOLOS_3 = ['.', ',', '-', '_', "'", '#']
 
 /**
  * Estilo "self-order kiosk" moderno (McDonald's/Starbucks/Apple-ish):
@@ -205,6 +205,7 @@ export default function VirtualKeyboard({
               <button type="button" onClick={() => agregar(' ')} className={claseTeclaEspacio}>
                 {t('teclado.espacio')}
               </button>
+              {layout === 'email' && renderTecla('_', claseTeclaEspecial)}
               {layout === 'email' && renderTecla('.', claseTeclaEspecial)}
             </div>
           </>
