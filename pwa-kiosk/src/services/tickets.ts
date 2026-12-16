@@ -596,7 +596,9 @@ export function ticketConsolidadoCarniceria(mesaId: string, ordenes: Venta[]): T
     '',
     'CARNES DON FERNANDO',
     '*** CARNICERIA (CONSOLIDADO) ***',
-    { text: mesaId.toUpperCase(), big: true, bold: true },
+    // Mismo estilo que el encabezado de la orden simple (ver el consolidado de
+    // parrilla, `ticketConsolidadoRestaurante`).
+    { text: `Mesa: ${mesaId}`, bold: true },
     formatFechaHoraAmPm(new Date()),
     '',
     FIN_ENCABEZADO,
@@ -622,7 +624,13 @@ export function ticketConsolidadoRestaurante(mesaId: string, ordenes: Venta[]): 
     '',
     'CARNES DON FERNANDO',
     '*** PARRILLA / COCINA (CONSOLIDADO) ***',
-    { text: mesaId.toUpperCase(), big: true, bold: true },
+    // Mismo estilo que el encabezado de la orden simple (`encabezado`): líneas
+    // en tamaño normal, con la línea de identificación en negrita (aquí la
+    // mesa, porque un consolidado reúne varias órdenes y no tiene un solo
+    // "Orden:"). Antes el nombre de la mesa iba como `big`, que en la
+    // impresora real sale sólo en doble ancho (el segundo `ESC !` anula al
+    // primero) y hacía ver este tiquete distinto al de la orden simple.
+    { text: `Mesa: ${mesaId}`, bold: true },
     formatFechaHoraAmPm(new Date()),
     '',
     FIN_ENCABEZADO,
